@@ -3,8 +3,8 @@
 Community contribution by [Wuawydu](https://github.com/Wuawydu), integrated with
 the main UI's active-plan tracking. This addon is **not enabled automatically**.
 
-Requires version **0.3.1 or newer**, whose main UI provides `vi_cinematic.step`.
-The original v0.3.0 release archive does not provide that command.
+Requires a main UI that provides `vi_cinematic.step` (0.3.1) and `vi_cinematic.hold`
+(added after 0.3.1). The original v0.3.0 release archive provides neither.
 
 ## Install
 
@@ -16,10 +16,12 @@ file to uninstall these shortcuts.
 | --- | --- |
 | Hold **LB**, tap **D-pad Right** | Next exact plan, then hold it |
 | Hold **LB**, tap **D-pad Left** | Previous exact plan, then hold it |
-| Hold **LB**, tap **D-pad Down** | Toggle manual hold |
+| Hold **LB**, tap **D-pad Down** | Hold the current shot (never releases, so a second tap is harmless) |
+| Short tap of **R3** (optional, off by default) | Release the manual hold and let the game's own camera logic take over |
 
 Buttons and the minimum 1.5-second cooldown are configurable at the top of the
-file. Steps follow the actual active plan, including keyboard selections;
+file. To enable the release shortcut set `RELEASE_BUTTON = "R3"` (or another button);
+only a short tap without the modifier counts, so holding R3 to look behind is ignored. Steps follow the actual active plan, including keyboard selections;
 there is no duplicated list of plan IDs or independent gamepad counter.
 
 This Luau-only helper does not consume controller input: buttons still reach

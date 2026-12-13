@@ -6,7 +6,10 @@
 -- Hold the MODIFIER button, then TAP one of:
 --   NEXT_BUTTON  -> next plan in the catalog (and hold it)
 --   PREV_BUTTON  -> previous plan (and hold it)
---   LOCK_BUTTON  -> toggle manual hold of the current shot
+--   LOCK_BUTTON  -> hold the current shot (never releases; safe to tap twice)
+--
+-- Optional: a short tap of RELEASE_BUTTON (without the modifier) releases the
+-- manual hold so the game's own camera logic takes over again. Disabled by default.
 --
 -- Limits:
 --  * Vise scripts can read pad buttons but cannot consume them, so every button
@@ -18,20 +21,26 @@
 --  * Every request replaces the previous one that is still being prepared, so
 --    wait for the plan to become active (about a second) before the next tap.
 --    COOLDOWN_SECONDS enforces a minimum gap.
---  * Requires the updated main UI with vi_cinematic.step support. Steps are
---    relative to the engine's active plan, including changes made by keyboard.
+--  * Requires the updated main UI with vi_cinematic.step and vi_cinematic.hold
+--    support. Steps are relative to the engine's active plan, including changes
+--    made by keyboard.
 
 -- ===== CONFIGURATION =====
 local MODIFIER_BUTTON = "LB"          -- hold (left shoulder). Names: see vise.input pad button names.
 local NEXT_BUTTON = "DPAD_RIGHT"
 local PREV_BUTTON = "DPAD_LEFT"
 local LOCK_BUTTON = "DPAD_DOWN"
+local RELEASE_BUTTON = ""             -- e.g. "R3": a short tap releases the hold. "" disables it.
+local TAP_MAX_SECONDS = 0.45          -- a press longer than this is not a tap (R3 held looks behind)
 local COOLDOWN_SECONDS = 1.5
 local DEBUG_LOG = false               -- true: log every button seen (diagnosis)
 -- =========================
 
 local elapsed = 0
 local lastFire = -100
+local releaseDown = false
+local releaseStart = 0
+local releaseWithModifier = false
 
 local function dbg(text)
     if DEBUG_LOG then
@@ -59,8 +68,8 @@ local function lock()
         return
     end
     lastFire = elapsed
-    vise.events.emit("vi_cinematic.toggle")
-    vise.log("[VI-Cam-Pad] toggle hold")
+    vise.events.emit("vi_cinematic.hold")
+    vise.log("[VI-Cam-Pad] hold current shot")
 end
 
 vise.log("[VI-Cam-Pad] ready: hold " .. MODIFIER_BUTTON .. " and tap " .. NEXT_BUTTON .. " / " .. PREV_BUTTON .. " / " .. LOCK_BUTTON)
@@ -73,7 +82,8 @@ vise.on_tick(function(dt)
     local nextTap = vise.input.pad_just_pressed(NEXT_BUTTON)
     local prevTap = vise.input.pad_just_pressed(PREV_BUTTON)
     local lockTap = vise.input.pad_just_pressed(LOCK_BUTTON)
-    if vise.input.pad_is_down(MODIFIER_BUTTON) then
+    local modifierDown = vise.input.pad_is_down(MODIFIER_BUTTON)
+    if modifierDown then
         if nextTap then
             dbg(MODIFIER_BUTTON .. " + " .. NEXT_BUTTON)
             step(1)
@@ -84,5 +94,25 @@ vise.on_tick(function(dt)
             dbg(MODIFIER_BUTTON .. " + " .. LOCK_BUTTON)
             lock()
         end
+    end
+    -- Optional release: a short tap of RELEASE_BUTTON on its own hands control back to the game.
+    if RELEASE_BUTTON ~= "" then
+        local down = vise.input.pad_is_down(RELEASE_BUTTON)
+        if down and not releaseDown then
+            releaseStart = elapsed
+            releaseWithModifier = modifierDown
+        end
+        if down and modifierDown then
+            releaseWithModifier = true
+        end
+        if releaseDown and not down then
+            if (not releaseWithModifier) and (elapsed - releaseStart) <= TAP_MAX_SECONDS then
+                vise.events.emit("vi_cinematic.release")
+                vise.log("[VI-Cam-Pad] release hold")
+            else
+                dbg(RELEASE_BUTTON .. " ignored (held or used with the modifier)")
+            end
+        end
+        releaseDown = down
     end
 end)

@@ -12,6 +12,7 @@ local choice=-1
 local choiceController="0x0"
 local online,cinematic,held=false,false,false
 local pendingToggle,pendingNext,pendingRelease,pendingMenu=false,false,false,false
+local pendingHold=false
 local pendingCamera=nil
 local pendingStep=0
 local panelVisible,selectedRow,scroll=false,1,1
@@ -182,6 +183,10 @@ vise.on_tick(function(dt)
     end
     if lastCinematic and not cinematic and requested then pendingRelease=true end
     lastCinematic=cinematic
+    if pendingHold then
+        pendingHold=false
+        if online and cinematic and not requested then requested=true;send() end
+    end
     if pendingRelease then
         pendingRelease,pendingToggle,pendingNext=false,false,false;requested=false;send()
     elseif pendingToggle or (chord and toggle) then
@@ -197,6 +202,7 @@ vise.events.on("vise.mods.restore_all",function() pendingRelease=true end)
 vise.events.on("vi_cinematic.toggle",function() pendingToggle=true end)
 vise.events.on("vi_cinematic.next",function() pendingNext=true end)
 vise.events.on("vi_cinematic.release",function() pendingRelease=true end)
+vise.events.on("vi_cinematic.hold",function() pendingHold=true end)
 vise.events.on("vi_cinematic.menu",function() pendingMenu=true end)
 vise.events.on("vi_cinematic.select",function(index)
     if type(index)=="number" and index==math.floor(index) and index>=0 and index<64 then pendingCamera=index end

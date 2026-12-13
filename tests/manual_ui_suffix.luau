@@ -69,6 +69,14 @@ for i=0,2 do put32(bridge+240+i*80+4,1) end
 put32(bridge,12);put32(bridge+40,6)
 callbacks.events["vi_cinematic.step"](-1);callbacks.tick(0.1)
 assert(storage.control.camera==26,"previous with no active plan must wrap to the last catalog entry")
+-- Idempotent hold/release events (used by the optional gamepad addon).
+callbacks.events["vi_cinematic.release"]();callbacks.tick(0.1)
+assert(storage.control.hold==false,"release event must drop the hold")
+callbacks.events["vi_cinematic.hold"]();callbacks.tick(0.1)
+assert(storage.control.hold==true,"hold event must turn the hold on")
+local holdSeq=storage.control.seq
+callbacks.events["vi_cinematic.hold"]();callbacks.tick(0.1)
+assert(storage.control.hold==true and storage.control.seq==holdSeq,"hold event must never release or resend when already held")
 keys.HOME=true;callbacks.tick(0.1)
 mem[manager+0x3F6]=0;callbacks.tick(0.1)
 assert(storage.control.hold==false,"must release on cinematic exit")

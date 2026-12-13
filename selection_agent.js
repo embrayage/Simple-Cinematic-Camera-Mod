@@ -12,7 +12,10 @@ const clipHashes=new Set(plans.filter(plan=>plan.kind==='static').map(plan=>plan
 const zero=ptr(0), bridge=Memory.alloc(8192);
 bridge.writeByteArray(new Uint8Array(8192));
 let pending=null,preparing=null,forced=null,holdMode=false,busy=false,serial=0,revision=0,heartbeat=0;
-let lastRoot=zero,lastActive=-1;
+let lastRoot=zero,lastActive=-1,why='';
+// Frame cameras the engine rejects for the current scene would otherwise be forced to render and can show an empty view.
+// Set to false to restore the previous behaviour of forcing them anyway.
+const REQUIRE_ELIGIBLE_FRAMES=true;
 let result={state:'idle',message:'Choose an exact plan'};
 const staticSelections=new Map(),staticStacks=new Map();
 const hooks=[];
@@ -65,9 +68,10 @@ function findActive(c){
  if(group<0)return -1;
  if(pointer(node).equals(BASE.add(0x65b0cc0))){
   const selected=staticSelections.get(node.toString());
-  if(selected){const plan=plans.find(p=>p.kind==='static'&&p.group===group&&p.hash===selected.hash);if(plan)return plan.id;}
+  if(selected){const plan=plans.find(p=>p.kind==='static'&&p.hash===selected.hash);if(plan)return plan.id;}
  }else{
-  const choices=plans.filter(p=>p.kind==='frame'&&p.group===group);
+  let choices=plans.filter(p=>p.kind==='frame'&&p.group===group);
+  if(choices.length!==1)choices=plans.filter(p=>p.kind==='frame'&&hasVariant(node,p.hash)>=0);
   if(choices.length===1)return choices[0].id;
  }
  return -1;
@@ -90,6 +94,7 @@ function catalog(){
 function queue(index,_expectedRoot){
  if(!Number.isInteger(index)||!planMap.has(index))throw new Error('Unknown exact plan');
  holdMode=true;
+ why='';
  pending={serial:++serial,plan:planMap.get(index),queued:Date.now(),nextAttempt:0,attempts:0};
  result={serial,state:'queued',index,message:'Preparing '+pending.plan.label};return result;
 }
@@ -115,19 +120,35 @@ function attachmentForCurrentActor(){
 // Re-enable this script's nested interceptors: they choose the exact variant
 // and bypass only its contextual clip exclusion, instead of a random group.
 function callNode(node,slot){new NativeFunction(pointer(pointer(node).add(slot)),'void',['pointer'],{traps:'all'})(node);}
+function hasVariant(node,hash){
+ try{const spec=pointer(node.add(0x38)),count=spec.add(0x40).readU16(),array=pointer(spec.add(0x38));
+  if(count>256)return -1;for(let i=0;i<count;i++)if(array.add(i*4).readU32()===hash)return i;}catch(_){}
+ return -1;
+}
+// The engine's cinematic list layout changes with the scene (observed counts 4, 5 and 10), so the authored
+// group index is only a hint: find the node of the right kind (and, for frames, holding the hash) in the live list.
+function resolveGroup(c,plan){
+ const want=BASE.add(plan.kind==='static'?0x65b0cc0:0x65b08e0);
+ const ok=i=>{const n=pointer(c.list.add(i*8));return !n.isNull()&&pointer(n).equals(want)&&(plan.kind==='static'||hasVariant(n,plan.hash)>=0);};
+ if(plan.group<c.count&&ok(plan.group))return plan.group;
+ for(let i=0;i<c.count;i++)if(ok(i))return i;
+ why='no '+(plan.kind==='static'?'static':'matching frame')+' node in the current list of '+c.count+' groups';return -1;
+}
 function activate(c,request){
- const plan=request.plan;if(plan.group>=c.count)return false;
- const node=pointer(c.list.add(plan.group*8)),old=currentNode(c.root);
+ const plan=request.plan;const group=resolveGroup(c,plan);if(group<0)return false;
+ const node=pointer(c.list.add(group*8)),old=currentNode(c.root);
  if(node.isNull()||old.isNull()||!knownNodes.has(pointer(node).sub(BASE).toUInt32())
-  ||!knownNodes.has(pointer(old).sub(BASE).toUInt32())||cameraType(pointer(old.add(0x18)))===null)return false;
- if(plan.kind==='static'&&!pointer(node).equals(BASE.add(0x65b0cc0)))return false;
- if(plan.kind==='frame'&&!pointer(node).equals(BASE.add(0x65b08e0)))return false;
+  ||!knownNodes.has(pointer(old).sub(BASE).toUInt32())||cameraType(pointer(old.add(0x18)))===null){
+  try{why='nodes: target '+(node.isNull()?'null':pointer(node).sub(BASE).toString(16))+' current '+(old.isNull()?'null':pointer(old).sub(BASE).toString(16))+' curcam '+(cameraType(pointer(old.add(0x18)))===null?'unknown':'ok')+' count '+c.count;}catch(_){why='nodes check failed';}
+  return false;}
+ if(plan.kind==='static'&&!pointer(node).equals(BASE.add(0x65b0cc0))){why='group '+plan.group+' node is '+pointer(node).sub(BASE).toString(16)+' not a static node, count '+c.count;return false;}
+ if(plan.kind==='frame'&&!pointer(node).equals(BASE.add(0x65b08e0))){why='group '+plan.group+' node is '+pointer(node).sub(BASE).toString(16)+' not a frame node, count '+c.count;return false;}
  let variant=0;
  if(plan.kind==='frame'){
   const spec=pointer(node.add(0x38)),count=spec.add(0x40).readU16(),array=pointer(spec.add(0x38));variant=-1;
-  if(count>256)return false;
+  if(count>256){why='variant count '+count;return false;}
   for(let i=0;i<count;i++)if(array.add(i*4).readU32()===plan.hash){variant=i;break;}
-  if(variant<0)return false;
+  if(variant<0){why='frame hash not in this node ('+count+' variants)';return false;}
  }
  const candidateIndex=c.root.add(0xd8).readS32();
  if(candidateIndex>=0&&candidateIndex<c.count){
@@ -154,11 +175,17 @@ function activate(c,request){
   preparing=null;
  }
  const camera=pointer(node.add(0x18));
- if(cameraType(camera)===null){if(!camera.isNull())callNode(node,0x70);return false;}
+ if(cameraType(camera)===null){why='engine built no usable camera (camera '+(camera.isNull()?'null':'unknown type')+')';if(!camera.isNull())callNode(node,0x70);return false;}
  resetTimer(node);
  const naturalValid=!!validCamera(camera); // Updates pose; a negative eligibility result is NOT a veto.
+ if(REQUIRE_ELIGIBLE_FRAMES&&plan.kind==='frame'&&!naturalValid){
+  // Refuse before touching the live camera: keep the current shot and report it instead of forcing a bad view.
+  callNode(node,0x70);
+  result={serial:request.serial,state:'unavailable',index:plan.id,message:'This camera does not fit the current scene (engine eligibility check failed); the previous camera was kept'};
+  if(pending===request)pending=null;return false;
+ }
  if(!same){clearForce();callNode(old,0x70);}
- c.root.add(0xd4).writeS32(previousIndex);c.root.add(0xd0).writeS32(plan.group);
+ c.root.add(0xd4).writeS32(previousIndex);c.root.add(0xd0).writeS32(group);
  c.root.add(0xd8).writeS32(-1);c.root.add(0xe8).writePointer(zero);
  c.root.add(0xf0).writeU8(c.root.add(0xf0).readU8()&0xfe);
  adopt(c,node,camera,plan,naturalValid);
@@ -218,7 +245,7 @@ hooks.push(Interceptor.attach(BASE.add(RV.update),{
 }));
 function publish(){
  if(pending&&Date.now()-pending.queued>8000){result={serial:pending.serial,state:'error',index:pending.plan.id,
-  message:'The engine has not created this plan yet; choose it again to retry'};pending=null;}
+  message:'The engine has not created this plan yet; choose it again to retry [why: '+(why||'activate not reached')+']'};pending=null;}
  const snapshot=catalog(),rows=snapshot.cameras;revision+=2;bridge.writeU32(revision-1);
  bridge.add(4).writeU32(0x56494332);bridge.add(8).writeU32(2);bridge.add(12).writeU32(1|(snapshot.cinematic?2:0));
  bridge.add(16).writeU32(rows.length);bridge.add(20).writeS32(rows.find(row=>row.active)?.index??-1);
